@@ -1,7 +1,7 @@
 from fastapi import FastAPI
-from app.database import engine, Base
+from database import engine, Base
 import uvicorn
-from app.models import service  # important pour que SQLAlchemy voie le modèle
+from models import service  # important pour que SQLAlchemy voie le modèle
 
 def init_db():
     Base.metadata.create_all(bind=engine)

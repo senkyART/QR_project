@@ -1,71 +1,82 @@
-"""qr_service.py 
+"""qr_service.py
 Generate QR codes for a service
-Function: generate_service_qr(service_id: str)
-Input: service_id (and optionally other info like service name or timestamp)
-Output: QR image or base64 string
-
-Optional: Save QR codes
-Store generated QR for reference, if needed.
-
-Optional: Decode QR codes
-When a client scans it at the counter, you can decode it to know which service it’s for.
+Each service has a unique QR code that changes every 24h
+You can generate a QR, save it optionally, and decode it when a client scans
 """
-import qrcode
+
+import qrcode, os, io, base64, hmac, hashlib
 from qrcode import constants
-import io
-import base64
 from PIL import Image
 from pyzbar.pyzbar import decode
+from datetime import datetime
+from dotenv import load_dotenv
 
+# load secret key from environment
+load_dotenv()
+SECRET_KEY: bytes = os.environ["SECRET_KEY"].encode()
 
 class QRService:
+
+    @staticmethod
+    def _generate_signature(data: str) -> str:
+        # generate secure HMAC SHA256 signature
+        return hmac.new(
+            SECRET_KEY,
+            data.encode(),
+            hashlib.sha256
+        ).hexdigest()
+
     @staticmethod
     def generate_service_qr(service_id: str, save_path: str = "") -> str:
-        """
-        Generates a QR code for a given service_id.
-        Args:
-            service_id (str): The ID of the service to encode in the QR.
-            save_path (str, optional): File path to save the QR image. If None, doesn't save.
-        Returns:
-            str: Base64 string of the QR code image.
-        """
-       
-        # Create QR code
+        # generate a daily QR code for a service
+        today = datetime.utcnow().strftime("%Y-%m-%d")
+        payload = f"{service_id}|{today}"
+        signature = QRService._generate_signature(payload)
+        full_payload = f"{payload}|{signature}"
+
         qr = qrcode.QRCode(
             version=1,
             error_correction=constants.ERROR_CORRECT_H,
             box_size=10,
-            border=4,
+            border=4
         )
-        qr.add_data(service_id)
+        qr.add_data(full_payload)
         qr.make(fit=True)
 
-        # Generate QR image (no type hint to avoid type errors)
         img = qr.make_image(fill_color="black", back_color="white").get_image()
-        # Save to file if path provided
-        if save_path != "":
-            img.save(save_path)  # Pillow determines format from file extension
 
-        # Convert image to base64 string
+        if save_path != "":
+            # save QR image if path provided
+            img.save(save_path)
+
+        # convert QR image to base64 string
         buffered = io.BytesIO()
         img.save(buffered, format="PNG")
         img_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
-
         return img_base64
 
     @staticmethod
-    def decode_qr(image_path: str) -> str:
-        """
-        Decodes a QR code from an image file to get the service_id.
-
-        Args:
-            image_path (str): Path to the QR code image.
-
-        Returns:
-            str: Decoded data from the QR (service_id). Returns empty string if decoding fails.
-        """
+    def decode_and_validate_qr(image_path: str) -> dict:
+        # decode QR from image and check if valid and not expired
         img = Image.open(image_path)
         decoded_objects = decode(img)
-        if decoded_objects:
-            return decoded_objects[0].data.decode("utf-8")
-        return ""  # always return str
+        if not decoded_objects:
+            return {"valid": False}
+
+        data = decoded_objects[0].data.decode("utf-8")
+        parts = data.split("|")
+        if len(parts) != 3:
+            return {"valid": False}
+
+        service_id, date, signature = parts
+        payload = f"{service_id}|{date}"
+        expected_signature = QRService._generate_signature(payload)
+
+        if not hmac.compare_digest(signature, expected_signature):
+            return {"valid": False}
+
+        today = datetime.utcnow().strftime("%Y-%m-%d")
+        if date != today:
+            return {"valid": False, "reason": "QR expired"}
+
+        return {"valid": True, "service_id": service_id}
