@@ -2,8 +2,7 @@ from sqlalchemy import Column, Integer, String, DateTime , ForeignKey , Enum
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from app.database import Base
-import enum
-import uuid
+import enum, uuid
 
 
 class ServiceCategory(enum.Enum):
@@ -35,6 +34,6 @@ class Counter(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(50), nullable=False)
 
-    service_id = Column(Integer, ForeignKey("services.id"), nullable=False)
+    service_id = Column(String(36), ForeignKey("services.id"), nullable=False)
 
     service = relationship("Service", backref="counters")
