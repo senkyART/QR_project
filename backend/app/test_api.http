@@ -1,0 +1,72 @@
+@BASE_URL=http://localhost:8000/
+
+### Manual ticket
+POST http://127.0.0.1:8000/tickets/manual
+Content-Type: application/json
+
+{
+  "service_id": "123e4567-e89b-12d3-a456-426614174000",
+  "client_name": "Nada"
+}
+
+### Manual ticket
+POST http://127.0.0.1:8000/tickets/manual
+Content-Type: application/json
+
+{
+  "service_id": "123e4567-e89b-12d3-a456-426614174000",
+  "client_name": "Nada"
+}
+### Test login service
+
+POST {{BASE_URL}}auth/login
+Content-Type: application/json
+
+{
+  "email": "service@example.com",
+  "password": "motdepasse"
+}
+
+###
+
+### Test get service info from QR
+GET {{BASE_URL}}qr/123e4567-e89b-12d3-a456-426614174000
+
+###
+
+### Test create online ticket
+POST {{BASE_URL}}tickets/online
+Content-Type: application/json
+
+{
+  "service_id": "123e4567-e89b-12d3-a456-426614174000",
+  "client_id": "client123",
+  "client_name": "Nada"
+}
+
+###
+
+### Test create manual ticket
+POST {{BASE_URL}}tickets/manual
+Content-Type: application/json
+
+{
+  "service_id": "123e4567-e89b-12d3-a456-426614174000",
+  "client_name": "Nada"
+}
+
+###
+
+### Test call next ticket
+POST {{BASE_URL}}tickets/call_next
+Content-Type: application/json
+
+{
+  "counter_id": 1,
+  "service_id": "123e4567-e89b-12d3-a456-426614174000"
+}
+
+###
+
+### Test ticket estimation
+GET {{BASE_URL}}tickets/123/ticket_estimation?service_id=123e4567-e89b-12d3-a456-426614174000

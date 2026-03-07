@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from models.ticket import Ticket
 from datetime import datetime
-
+from sqlalchemy import desc
 class TicketRepo:
 
     @staticmethod

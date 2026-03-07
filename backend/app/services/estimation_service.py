@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from repositories.ticket_repo import TicketRepo
 from datetime import datetime
-
+from typing import cast
 
 class EstimationService:
 
@@ -24,8 +24,11 @@ class EstimationService:
         durations = []
 
         for ticket in processed_tickets:
-            if ticket.processed_at and ticket.created_at:
-                delta = ticket.processed_at - ticket.created_at
+            processed_at = cast(datetime, ticket.processed_at)
+            created_at = cast(datetime, ticket.created_at)
+
+            if processed_at and created_at:
+                delta = processed_at - created_at
                 durations.append(delta.total_seconds() / 60)
 
         if not durations:
@@ -39,8 +42,8 @@ class EstimationService:
         waiting_tickets = TicketRepo.get_waiting_tickets(db, service_id)
 
         for index, ticket in enumerate(waiting_tickets):
-            if ticket.id == ticket_id:
-
+            if str(ticket.id) == ticket_id:
+                
                 avg_duration = EstimationService.calculate_average_duration(db, service_id)
 
                 position = index + 1

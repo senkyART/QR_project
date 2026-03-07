@@ -3,24 +3,53 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime, timedelta
 import asyncio
-from app.database import get_db
-from app.models.ticket import Ticket
-from app.models.service import Service, Counter
-from app.websocket.queue_socket import manager  # WebSocket manager
-from app.services.estimation_service import EstimationService
-router = APIRouter()
+from database import get_db
+from models.ticket import Ticket
+from models.service import Counter
+from websocket.queue_socket import manager
+from services.estimation_service import EstimationService
+from repositories.service_repo import ServiceRepo
+from schemas.ticket_schema import (
+    OnlineTicketRequest,
+    ManualTicketRequest,
+    CallNextTicketRequest,
+    TicketResponseSchema,
+    CallNextResponseSchema
+)
+
+ticket_router = APIRouter()
 
 
-# ----------------------
+@ticket_router.get("/service/{service_id}")
+def get_service_from_qr(service_id: str, db: Session = Depends(get_db)):
+    """
+    Client scans QR and gets service information
+    """
+
+    service = ServiceRepo.get_by_id(db, service_id)
+
+    if not service:
+        raise HTTPException(status_code=404, detail="Service introuvable")
+
+    return {
+        "service_id": service.id,
+        "service_name": service.name,
+        "category": service.category
+    }
+
+
 # Création du ticket manuel (secrétaire)
-@router.post("/tickets/manual")
-def create_manual_ticket(service_id: int, client_name: str = "Client", db: Session = Depends(get_db)):
+@ticket_router.post("/tickets/manual", response_model=TicketResponseSchema)
+def create_manual_ticket(request: ManualTicketRequest, db: Session = Depends(get_db)):
+    """Create a manual ticket by staff"""
+    service_id = request.service_id
+    client_name = request.client_name
 
-    #  Calcul du prochain numéro 
+    #  Calcul du prochain numéro
     last_ticket = db.query(func.max(Ticket.number)).filter(Ticket.service_id == service_id).scalar()
     next_number = (last_ticket or 0) + 1
 
-    #  Création du ticket 
+    #  Création du ticket
     new_ticket = Ticket(
         number=next_number,
         client_name=client_name,
@@ -33,29 +62,28 @@ def create_manual_ticket(service_id: int, client_name: str = "Client", db: Sessi
     db.commit()
     db.refresh(new_ticket)
 
-    #  Notification privée au client (si connecté via WebSocket) 
-    asyncio.create_task(manager.send_to_client(new_ticket.client_id, {#type:ignore
-        "client_name": client_name,
-        "ticket_number": next_number,
-        "your_turn": False,
-        "people_ahead": None,
-        "time_estimated": None,
-        "message": f"Votre ticket a été créé par la secrétaire"
-    }))
-
     return {
-        "message": "Ticket créé par secrétaire",
+        "ticket_id": new_ticket.id,
         "ticket_number": next_number,
-        "source": "manual"
+        "service_id": service_id,
+        "client_name": client_name,
+        "source": "manual",
+        "status": "waiting",
+        "created_at": new_ticket.created_at,
+        "message": "Ticket créé par secrétaire"
     }
 
 # Création du ticket QR (client)
 
-@router.post("/tickets/online")
-def create_online_ticket(service_id: int, client_id: str, client_name: str = "Client", db: Session = Depends(get_db)):
+@ticket_router.post("/tickets/online", response_model=TicketResponseSchema)
+def create_online_ticket(request: OnlineTicketRequest, db: Session = Depends(get_db)):
+    """Create an online ticket via QR scan"""
+    service_id = request.service_id
+    client_id = request.client_id
+    client_name = request.client_name
 
-    #  Limite quotidienne par client 
-    now = datetime.utcnow()
+    #  Limite quotidienne par client
+    now = datetime.utcnow()  # type: ignore
     start_of_day = datetime(now.year, now.month, now.day)
     end_of_day = start_of_day + timedelta(days=1)
 
@@ -68,13 +96,13 @@ def create_online_ticket(service_id: int, client_id: str, client_name: str = "Cl
     ).count()
 
     if active_count >= 3:
-        return {"message": "Limite quotidienne atteinte"}
+        raise HTTPException(status_code=400, detail="Limite quotidienne atteinte (3 tickets par jour)")
 
-    #  Calcul du prochain numéro 
+    #  Calcul du prochain numéro
     last_ticket = db.query(func.max(Ticket.number)).filter(Ticket.service_id == service_id).scalar()
     next_number = (last_ticket or 0) + 1
 
-    #  Création du ticket 
+    #  Création du ticket
     new_ticket = Ticket(
         number=next_number,
         client_id=client_id,
@@ -88,80 +116,112 @@ def create_online_ticket(service_id: int, client_id: str, client_name: str = "Cl
     db.commit()
     db.refresh(new_ticket)
 
-    #  Notification privée au client 
+    # Get queue position and estimation
+    waiting_tickets = db.query(Ticket).filter(
+        Ticket.service_id == service_id,
+        Ticket.status == "waiting"
+    ).order_by(Ticket.created_at).all()
+
+    position = len(waiting_tickets)
+    avg_time = EstimationService.calculate_average_duration(db, service_id)
+    estimated_wait = (position - 1) * avg_time
+
+    #  Notification privée au client
     asyncio.create_task(manager.send_to_client(client_id, {
+        "event": "ticket_created",
         "client_name": client_name,
         "ticket_number": next_number,
+        "ticket_id": new_ticket.id,
         "your_turn": False,
-        "people_ahead": None,
-        "time_estimated": None,
+        "position_in_queue": position,
+        "people_ahead": position - 1,
+        "estimated_wait_minutes": round(estimated_wait, 1),
         "message": "Votre ticket a été créé"
     }))
 
     return {
-        "message": "Ticket créé",
-        "ticket_number": next_number
+        "ticket_id": new_ticket.id,
+        "ticket_number": next_number,
+        "service_id": service_id,
+        "client_name": client_name,
+        "source": "qr",
+        "status": "waiting",
+        "position_in_queue": position,
+        "estimated_wait_minutes": round(estimated_wait, 1),
+        "created_at": new_ticket.created_at,
+        "message": "Ticket créé avec succès"
     }
 
 
 # Appeler le prochain ticket (multi-guichet + notifications personnalisées)
 
-@router.post("/tickets/call_next")
-def call_next_ticket(counter_id: int, service_id: int, db: Session = Depends(get_db)):
+@ticket_router.post("/tickets/call_next", response_model=CallNextResponseSchema)
+def call_next_ticket(request: CallNextTicketRequest, db: Session = Depends(get_db)):
+    """Call next waiting ticket and notify all clients"""
+    counter_id = request.counter_id
+    service_id = request.service_id
 
-    #  Récupération du guichet 
+    #  Récupération du guichet
     counter = db.query(Counter).filter(Counter.id == counter_id).first()
     if not counter:
-        return {"message": "Guichet inconnu"}
+        raise HTTPException(status_code=404, detail="Guichet introuvable")
 
-    #  Récupérer le prochain ticket en attente 
+    #  Récupérer le prochain ticket en attente
     next_ticket = db.query(Ticket).filter(
         Ticket.service_id == service_id,
         Ticket.status == "waiting"
     ).order_by(Ticket.number.asc()).first()
 
     if not next_ticket:
-        return {"message": "Pas de ticket en attente"}
+        raise HTTPException(status_code=404, detail="Pas de ticket en attente")
 
-    #  Attribution au guichet 
-    next_ticket.status = "called" #type:ignore
-    next_ticket.counter_id = counter.id
-    next_ticket.called_at = datetime.utcnow()
+    #  Attribution au guichet
+    next_ticket.status = "called"  # type: ignore
+    next_ticket.counter_id = counter.id  # type: ignore
+    next_ticket.called_at = datetime.utcnow()  # type: ignore
     db.commit()
     db.refresh(next_ticket)
 
-    #  Notifications personnalisées 
+    #  Notifications personnalisées
     tickets = db.query(Ticket).filter(
         Ticket.service_id == service_id,
         Ticket.status.in_(["waiting", "called"])
     ).order_by(Ticket.number.asc()).all()
 
-    # Parcourir tous les tickets pour envoyer les bonnes infos
+    # Envoyer updates à tous les clients
     for idx, ticket in enumerate(tickets):
-        is_turn = ticket.id == next_ticket.id
-        people_ahead = idx if not is_turn else 0 #type:ignore
-        time_estimated = 5 * (people_ahead)  # simple estimation 5 min par client
+        is_turn = ticket.id == next_ticket.id  # type: ignore
+        people_ahead = idx if not is_turn else 0  # type: ignore
+        avg_time = EstimationService.calculate_average_duration(db, service_id)
+        time_estimated = avg_time * people_ahead
 
-        # Message à envoyer
         message = {
-            "client_name": ticket.client_name,
+            "event": "queue_updated" if not is_turn else "your_turn",  # type: ignore
+            "ticket_id": ticket.id,
             "ticket_number": ticket.number,
             "your_turn": is_turn,
             "people_ahead": people_ahead,
-            "time_estimated": time_estimated,
-            "message": "C'est votre tour !" if is_turn else "Mise à jour de la file" #type:ignore
+            "position_in_queue": idx + 1,
+            "estimated_wait_minutes": round(time_estimated, 1),
+            "counter_id": counter.id if is_turn else None,  # type: ignore
+            "counter_name": counter.name if is_turn else None,  # type: ignore
+            "message": "C'est votre tour !" if is_turn else "Mise à jour de la file"  # type: ignore
         }
 
-        #  Envoi au client spécifique 
-        asyncio.create_task(manager.send_to_client(ticket.client_id, message)) #type:ignore
+        #  Envoi au client spécifique
+        if ticket.client_id is not None:  # type: ignore
+            asyncio.create_task(manager.send_to_client(str(ticket.client_id), message))
 
     return {
         "message": "Ticket appelé",
+        "ticket_id": next_ticket.id,
         "ticket_number": next_ticket.number,
-        "counter_id": counter.id
+        "client_name": next_ticket.client_name,
+        "counter_id": counter.id,
+        "called_at": next_ticket.called_at
     }
 
-@router.get("/{ticket_id}/estimation")
+@ticket_router.get("/{ticket_id}/estimation")
 def get_ticket_estimation(ticket_id: int, service_id: str, db: Session = Depends(get_db)):
     """
     Return queue position and estimated waiting time for a ticket

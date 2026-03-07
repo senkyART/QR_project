@@ -1,4 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
+from typing import Literal
 
 # Schema pour login
 class LoginRequest(BaseModel):
@@ -10,7 +11,9 @@ class SignupRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100, description="Nom du service")
     email: EmailStr = Field(..., description="Email unique du service")
     password: str = Field(..., min_length=6, max_length=50, description="Mot de passe")
-    category: str = Field(..., description="Catégorie du service : bank, hotel, autre")
+    category: Literal["bank", "hotel", "hospital", "pharmacie", "other"] = Field(
+        ..., description="Catégorie du service"
+    )
 
 # Schema pour la réponse auth
 class AuthResponse(BaseModel):

@@ -1,26 +1,21 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from database import SessionLocal
+from sqlalchemy import func
+from database import get_db
 from models.service import Service
 from services.auth_service import AuthService
 from schemas.auth_schema import LoginRequest, SignupRequest, AuthResponse
 
-router = APIRouter(
+auth_router = APIRouter(
     prefix="/auth",
     tags=["auth"]
 )
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 # ---------------- LOGIN ----------------
-@router.post("/login", response_model=AuthResponse)
+@auth_router.post("/login", response_model=AuthResponse)
 def login(data: LoginRequest, db: Session = Depends(get_db)):
-    user: Service | None = db.query(Service).filter(Service.email == data.email).first()
+    normalized_email = data.email.strip().lower()
+    user: Service | None = db.query(Service).filter(func.lower(Service.email) == normalized_email).first()
     if not user:
         raise HTTPException(status_code=404, detail="Service non trouvé")
 
@@ -31,15 +26,16 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
     return AuthResponse(access_token=token, token_type="bearer")
 
 # ---------------- SIGNUP ----------------
-@router.post("/signup", response_model=AuthResponse)
+@auth_router.post("/signup", response_model=AuthResponse)
 def signup(data: SignupRequest, db: Session = Depends(get_db)):
-    if db.query(Service).filter(Service.email == data.email).first():
+    normalized_email = data.email.strip().lower()
+    if db.query(Service).filter(func.lower(Service.email) == normalized_email).first():
         raise HTTPException(status_code=400, detail="Email déjà utilisé")
 
     password_hash = AuthService.hash_password(data.password)
     new_service = Service(
         name=data.name,
-        email=data.email,
+        email=normalized_email,
         password_hash=password_hash,
         category=data.category
     )
@@ -51,6 +47,6 @@ def signup(data: SignupRequest, db: Session = Depends(get_db)):
     return AuthResponse(access_token=token, token_type="bearer")
 
 # ---------------- LOGOUT ----------------
-@router.post("/logout")
+@auth_router.post("/logout")
 def logout():
     return {"detail": "Logout effectué côté client"}
