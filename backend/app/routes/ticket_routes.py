@@ -1,14 +1,13 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends , HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime, timedelta
 import asyncio
-
 from app.database import get_db
 from app.models.ticket import Ticket
 from app.models.service import Service, Counter
 from app.websocket.queue_socket import manager  # WebSocket manager
-
+from app.services.estimation_service import EstimationService
 router = APIRouter()
 
 
@@ -17,7 +16,7 @@ router = APIRouter()
 @router.post("/tickets/manual")
 def create_manual_ticket(service_id: int, client_name: str = "Client", db: Session = Depends(get_db)):
 
-    # --- Calcul du prochain numéro ---
+    #  Calcul du prochain numéro 
     last_ticket = db.query(func.max(Ticket.number)).filter(Ticket.service_id == service_id).scalar()
     next_number = (last_ticket or 0) + 1
 
@@ -161,3 +160,16 @@ def call_next_ticket(counter_id: int, service_id: int, db: Session = Depends(get
         "ticket_number": next_ticket.number,
         "counter_id": counter.id
     }
+
+@router.get("/{ticket_id}/estimation")
+def get_ticket_estimation(ticket_id: int, service_id: str, db: Session = Depends(get_db)):
+    """
+    Return queue position and estimated waiting time for a ticket
+    """
+
+    estimation = EstimationService.get_ticket_estimation(db, service_id, ticket_id)
+
+    if not estimation:
+        raise HTTPException(status_code=404, detail="Ticket non trouvé ou déjà traité")
+
+    return estimation
